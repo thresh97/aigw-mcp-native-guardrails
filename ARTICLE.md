@@ -4,7 +4,7 @@ title: Prisma AIRS native guardrail on MCP tool calls in the AI Gateway (SCM UI 
 area: aigw
 type: guide            # guide | behavior | capability | limitation | workaround | position
 status: verified          # verified | reported | stale | superseded | retracted
-visibility: internal      # internal | public
+visibility: public        # internal | public
 verified: 2026-12-11      # YYYY-MM-DD: date of the newest private evidence folder; empty if never tested
 versions:                 # component: version, as confirmed by that evidence
   aigw-image: 2.36.0 (hybrid, split mode; manual API trial)
