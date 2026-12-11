@@ -1,17 +1,20 @@
 ---
 id: aigw-mcp-native-guardrails
-title: Native AIRS guardrails on MCP tool calls in the AI Gateway (checks, Run On servers/tools/phases, actions)
+title: Prisma AIRS native guardrail on MCP tool calls in the AI Gateway (SCM UI and API setup, Run On, remapping; SaaS and hybrid 2.36)
 area: aigw
-type: capability            # guide | behavior | capability | limitation | workaround | position
-status: reported          # verified | reported | stale | superseded | retracted
+type: guide            # guide | behavior | capability | limitation | workaround | position
+status: verified          # verified | reported | stale | superseded | retracted
 visibility: internal      # internal | public
-verified:                 # YYYY-MM-DD: date of the newest private evidence folder; empty if never tested
-versions: {}              # component: version, as confirmed by that evidence
-source: SCM UI walkthrough 2026-12-11 (AI Gateway -> Policies & Profiles -> Add Guardrail for MCP tool calls); browser queue explore job                   # required when status is reported: where the claim came from
-related: [aigw-byo-guardrail, aigw-mcp-jwt-validation, airs-runtime-api]               # other article IDs
+verified: 2026-12-11      # YYYY-MM-DD: date of the newest private evidence folder; empty if never tested
+versions:                 # component: version, as confirmed by that evidence
+  aigw-image: 2.36.0 (hybrid, split mode; manual API trial)
+  aigw-saas: as of 2026-12-11 (no version exposed; API, repro and SCM UI)
+  airs-cli: 9.1.0
+source:
+related: [aigw-byo-guardrail-mcp, aigw-mcp-airs-webhook, aigw-byo-guardrail]               # other article IDs
 supersedes: []
 superseded_by:
-tags: [guardrail, mcp, tool-call, native, runtime-security-profile, scm-ui, saas]
+tags: [guardrail, mcp, tool-call, native, prisma-airs, runtime-security-profile, workspace, remap, cache, hybrid, saas, scm-ui]
 internal_refs: []         # public only, recorded exceptions with `why`: README → Private references
 ---
 Metadata for this article, read by `kb`, Obsidian Dataview and agents. The content is in [README.md](README.md).
