@@ -6,6 +6,7 @@
 #   run.sh all [--yes]          every scenario
 #   run.sh probe <slug> benign|inject   one MCP probe (KEY_FILE=<key file from --secret-output>)
 #   run.sh api GET <path>       read-only gateway API call (path under /ai_gw), for reading objects back
+#   KEEP=1 run.sh <scenario>    keep the kbp-* objects it creates (shared-state changes are still restored); prints their teardown commands
 # Results: repro/results/<date>-<scenario>/{run.log,summary.txt}. Verdict: PASS, CHANGED or ERROR.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -15,12 +16,13 @@ source "$HERE/env"
 
 # ---------------------------------------------------------------- framework (keep as is)
 OUT= OBS=0 DIFF=0
-CLEANUP=()
+CLEANUP=() KEPT=()
 log()     { echo "$(date -u +%H:%M:%SZ) $*" | tee -a "$OUT/run.log"; }
 mask()    { sed -E 's/[A-Za-z0-9+\/_=-]{24,}/<masked>/g'; }          # pipe anything that might carry a secret
 fp()      { echo "len $(wc -c < "$1") tail $(tail -c3 "$1") sha $(sha256sum < "$1" | cut -c1-12)"; }  # a secret file, safely
 need()    { for v; do [[ -n ${!v:-} ]] || { echo "ERROR: $v is empty in env"; exit 2; }; done; }
 on_exit() { CLEANUP+=("$*"); }                                    # registered undo steps run in reverse, even on failure
+on_delete() { if [[ ${KEEP:-} == 1 ]]; then KEPT+=("$*"); else on_exit "$@"; fi; }  # object deletion; KEEP=1 keeps the object and prints the command
 expect()  { # expect "<what>" "<expected>" "<observed>"
   OBS=$((OBS+1)); if [[ $2 == "$3" ]]; then r=ok; else r=DIFF; DIFF=$((DIFF+1)); fi
   printf '%-4s %s: expected %s, observed %s\n' "$r" "$1" "$2" "$3" | tee -a "$OUT/summary.txt" | tee -a "$OUT/run.log"; }
@@ -31,7 +33,9 @@ start()   { # start <scenario>
   { echo "scenario: $1"; echo "date: $(date -u +%FT%TZ)"; versions; } >> "$OUT/summary.txt"; trap 'cleanup; finish ERROR' EXIT; }
 finish()  { trap - EXIT; cleanup
   local v=${1:-}; [[ -n $v ]] || { ((OBS == 0)) && v=ERROR || { ((DIFF)) && v=CHANGED || v=PASS; }; }
-  echo "verdict: $v ($OBS observations, $DIFF differ)" | tee -a "$OUT/summary.txt"; echo "results: $OUT"; }
+  echo "verdict: $v ($OBS observations, $DIFF differ)" | tee -a "$OUT/summary.txt"; echo "results: $OUT"
+  if ((${#KEPT[@]})); then local i; echo "KEEP=1: objects kept; teardown:" | tee -a "$OUT/run.log"
+    for ((i=${#KEPT[@]}-1; i>=0; i--)); do echo "  ${KEPT[i]}" | sed "s/^  cli /  airs-cli --quiet --tenant $AIRS_TENANT /; s/; rm -f /; rm -f /" | tee -a "$OUT/run.log"; done; KEPT=(); fi; }
 guard()   { [[ " ${ARGS[*]:-} " == *" --yes "* ]] || { echo "ERROR: $1 changes shared state ($2); re-run with --yes"; exit 2; }; }
 
 # ---------------------------------------------------------------- article-specific
@@ -84,14 +88,14 @@ new_key() {
   cli gateway api-keys service create --type workspace --workspace "$WS_ID" --name "$RID-key" --scopes mcp.invoke \
     --secret-output "$KEY_FILE" --output json >/dev/null || { log "key create failed"; return 1; }
   local id; id=$(jq -r .id "$KEY_FILE")
-  on_exit "cli gateway api-keys service delete $id --force; rm -f $KEY_FILE"
+  on_delete "cli gateway api-keys service delete $id --force; rm -f $KEY_FILE"
   log "key $RID-key created ($(jq -r .key "$KEY_FILE" | wc -c | tr -d ' ') chars)"; }
 new_server() {  # new_server <tag>: integration on UPSTREAM_URL granted to WS_ID; sets INT_<tag>, SRV_<tag>
   local tag=$1 id srv= i
   id=$(cli gateway mcp integrations create --name "$RID-$tag" --slug "$RID-$tag" --url "$UPSTREAM_URL" \
         --auth-type none --transport http --output json | jq -r .id)
   [[ $id =~ ^[0-9a-f-]{36}$ ]] || { log "integration $tag create failed"; return 1; }
-  on_exit "cli gateway mcp integrations delete $id --force"
+  on_delete "cli gateway mcp integrations delete $id --force"
   cli gateway mcp integrations workspaces set "$id" --force --workspace-binding "$WS_ID=true" --output json >/dev/null
   for i in 1 2 3 4 5; do
     srv=$(api GET "/v2/mcp-servers?workspace_id=$WS_ID&page_size=100" | jq -r --arg s "$RID-$tag" '.data[] | select(.slug==$s) | .id' | head -1)
@@ -106,7 +110,7 @@ new_guardrail() {  # sets GR
   GR=$(cli gateway guardrails create --workspace "$WS_ID" --name "$RID-airs" --set-string target=mcp_tools \
         --checks "$checks" --actions '{"deny":true,"async":false}' --output json | jq -r .id)
   [[ $GR =~ ^[0-9a-f-]{36}$ ]] || { log "guardrail create failed"; return 1; }
-  on_exit "cli gateway guardrails delete $GR --force"
+  on_delete "cli gateway guardrails delete $GR --force"
   log "guardrail $RID-airs $GR: $(api GET "/v2/guardrails/$GR" | jq -c '.data // . | {target, checks: [.checks[].id], actions}')"; }
 map_set() {  # map_set <server id ...>: replace the guardrail's whole mapping set (input+output, all tools)
   local body; body=$(jq -cn --args '{mcp_servers: (reduce $ARGS.positional[] as $s ({}; .[$s] = {run_on: ["input","output"]}))}' "$@")

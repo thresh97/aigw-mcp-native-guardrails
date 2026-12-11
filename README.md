@@ -207,7 +207,7 @@ About 15 minutes on SaaS, longer on hybrid. Creates its own API key, MCP integra
 4. `repro/run.sh all --yes` (or `map-before-use`, `remap`, `workspace-default`; `repro/run.sh list`).
 5. Read `repro/results/<date>-<scenario>/summary.txt`. `PASS`: matches Findings. `CHANGED`: a mapping or default behaved differently, for example a change that didn't apply within the wait (on hybrid, check the integration re-saves). `ERROR`: the run broke; fix the environment, not the scripts.
 
-`repro/run.sh api GET <path>` reads gateway objects back, and `KEY_FILE=<key file> repro/run.sh probe <server slug> benign|inject` sends one probe.
+`KEEP=1 repro/run.sh <scenario>` leaves its `kbp-*` key, integrations and guardrail in place (for a demo or a look in the UI) and prints their teardown commands; workspace defaults are still restored. `repro/run.sh api GET <path>` reads gateway objects back, and `KEY_FILE=<key file> repro/run.sh probe <server slug> benign|inject` sends one probe.
 
 ## Findings
 
