@@ -22,6 +22,9 @@ MCP client ──tools/call──► AI Gateway (workspace) ──► upstream M
 
 ## What you need
 
+Related public write-ups in [`aigw-byo-guardrail`](https://github.com/thresh97/aigw-byo-guardrail): [`aigw-byo-guardrail-mcp`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-byo-guardrail-mcp) (MCP guardrail behaviour on SaaS and hybrid, the hybrid mapping cache) and [`aigw-mcp-airs-webhook`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-mcp-airs-webhook) (AIRS through a webhook guardrail, for gateways or cases the native check doesn't cover).
+
+
 - An AI Gateway workspace with the MCP servers to protect (an MCP integration granted to the workspace, reachable through the gateway).
 - A Runtime Security profile in the same tenant that blocks what you care about (prompt injection, malicious code, DLP, ...). Profiles and checks are tenant-wide; servers and guardrails belong to a workspace.
 - For the UI: SCM access to AI Security → AI Gateway. For the API: [`airs-cli`](https://www.npmjs.com/package/@cdot65/prisma-airs-cli) with the tenant selected, plus an SCM token (client credentials) for the calls the CLI doesn't have.
@@ -87,7 +90,7 @@ airs-cli gateway workspaces update "$WS_ID" --force \
 
 `--defaults` merges with what's there: read `airs-cli gateway workspaces get "$WS_ID"` first, and send empty lists to remove the default.
 
-**Hybrid gateway:** after any mapping or default change, re-save each affected MCP integration (`GET`, then `PUT /ai_gw/admin/v2/mcp-integrations/<id>` with the same `configurations`) and wait about 90 s. The gateway caches each server's mappings until the integration is updated (details in `aigw-byo-guardrail-mcp`). SaaS needs neither: changes applied within 45 s.
+**Hybrid gateway:** after any mapping or default change, re-save each affected MCP integration (`GET`, then `PUT /ai_gw/admin/v2/mcp-integrations/<id>` with the same `configurations`) and wait about 90 s. The gateway caches each server's mappings until the integration is updated (details in [`aigw-byo-guardrail-mcp`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-byo-guardrail-mcp)). SaaS needs neither: changes applied within 45 s.
 
 ## 3. Quick check
 
@@ -183,7 +186,7 @@ On SaaS (2026-12-11) every change applied within 45 s, for new servers and for s
 | Contains Code | Code Format, Inverse |
 | Webhook | Webhook URL, Headers, Timeout (3000 ms), Fail if non-200 or timeout, Forward Headers, Execute on Proxy Requests |
 
-The Partners filter lists Headroom Compress Context and Singulr Scan (not examined). Which built-in checks the SaaS gateway enforces on MCP calls is in `aigw-byo-guardrail-mcp`.
+The Partners filter lists Headroom Compress Context and Singulr Scan (not examined). Which built-in checks the SaaS gateway enforces on MCP calls is in [`aigw-byo-guardrail-mcp`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-byo-guardrail-mcp).
 
 ## Traps
 
@@ -223,7 +226,7 @@ Tested 2026-12-11 against the SaaS gateway (no version exposed), with the public
 | U2 | Guardrail created in the UI: profile card, Deny on Failure, custom message, one server Request only | `POST .../guardrails` + `PUT .../mcp-servers` with `run_on: ["input"]`; blocks with the custom message as the JSON-RPC `message`; benign passes |
 
 - `repro/run.sh all` reproduced S1 to S4 on the same day (15 of 15 checks).
-- S2 and S4 differ from the SaaS results of 2026-10-30 with built-in checks (`aigw-byo-guardrail-mcp`), when mappings made after a server's first call and workspace defaults never applied. Whether SaaS changed or the AIRS check behaves differently wasn't separated.
+- S2 and S4 differ from the SaaS results of 2026-10-30 with built-in checks ([`aigw-byo-guardrail-mcp`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-byo-guardrail-mcp), updated with these results), when mappings made after a server's first call and workspace defaults never applied. Whether SaaS changed or the AIRS check behaves differently wasn't separated.
 - UI layout, fields, defaults and form rules (reference tables above) were mapped the same day by browser-agent exploration; the U1/U2 save test confirmed the parts that reach the API.
 
 ### Hybrid gateway 2.36.0, 2026-12-11
@@ -241,7 +244,7 @@ Tested 2026-12-11 against a hybrid gateway 2.36.0 in split mode, with a mock MCP
 ### Not tested
 
 1. Output blocking (`run_on: ["output"]`, an injection in a tool result), DLP on tool results, Specific Tools mappings, the other `scan_scope` values and Strip Scaffolding.
-2. Soft deny on MCP calls (on hybrid 2.27.0 `soft_deny_200` changed nothing; see `aigw-byo-guardrail-mcp`) and Run Asynchronously.
+2. Soft deny on MCP calls (on hybrid 2.27.0 `soft_deny_200` changed nothing; see [`aigw-byo-guardrail-mcp`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-byo-guardrail-mcp)) and Run Asynchronously.
 3. Built-in checks on SaaS after a server's first use, to tell a SaaS change from AIRS-check behaviour.
 4. Why `failOnError: true` blocks benign calls (G2).
 5. `repro/run.sh` against a hybrid gateway, and a timed remap without a re-save followed by one.
