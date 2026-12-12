@@ -193,7 +193,11 @@ The Partners filter lists Headroom Compress Context and Singulr Scan (not examin
 - **Workspace.** Servers and guardrails depend on the Workspace selector; in a workspace without MCP servers, Add MCP Server shows "No MCP Server selected" and an empty list.
 - **Two server objects per integration** (seen on a hybrid tenant): one named after the integration and one `<prefix>-<hash>`. Map the one the client's MCP URL resolves to; mapping the other looks like a guardrail that does nothing.
 - **Organisation guardrails don't do MCP.** The UI's Organization Guardrails page (Admin Settings) offers Input, Output and Start Hooks only. Through the API, `admin-guardrails create --target mcp_tools` succeeds, but its server mapping calls fail (404 / schema error) and it never ran on MCP traffic. Use workspace guardrails.
-- **`failOnError: true`** blocked benign calls too on hybrid 2.36.0 (cause not found). Leave it off unless you've tested it.
+- **`failOnError: true`** blocked benign calls too on hybrid 2.36.0. The 2.36.0 release notes say checks that hit an unexpected error now honour `failOnError` (the guardrail fails instead of passing), so the AIRS check most likely hit an error on every call and, from 2.36.0, that blocks. Not confirmed from the gateway log. Leave it off unless you've tested it, or check the AIRS call first (key, region, profile name).
+- **Private or `http` hosts on 2.35.0 and later.** The gateway checks MCP auth URLs (authorization, token, registration, JWKS, introspection) and, from 2.36.0, OAuth URLs on another origin: they must use `https` and pass its private-network checks, or they're ignored. On a hybrid gateway, add such hosts to `TRUSTED_CUSTOM_HOSTS` (release notes 2.35.0 and 2.36.0; the AIRS API host is on the built-in trusted list).
+- **No prompt injection scan on tool results (SaaS).** A guardrail on the Result side catches DLP but not prompt injection in what an MCP server returns, whatever the profile says for `tool-response` (Findings, Result side). For indirect prompt injection in tool results, use a webhook check that sends the result as a tool event (`aigw-mcp-airs-webhook`), and keep the Request side on.
+- **Empty `response` section in a per-content-type profile.** Every scan of a tool result errors: with `failOnError: false` the guardrail silently passes everything, with `true` it blocks everything. Give `response` at least one detection (DLP).
+- **SCM egress allowlist for the MCP server's host.** Saving an MCP integration fails with 400 AB01 unless its host is on the organisation's egress allowlist (AI Gateway admin settings, or `POST /ai_gw/admin/v2/egress-allowlist`), public hosts included; hosts already in use when the list was introduced were seeded into it.
 - **Workspace default is invisible in the UI** and applies to every MCP server in the workspace.
 - **`airs-cli` 9.1.0:** `gateway guardrails get` fails with `AISEC_RESPONSE_VALIDATION`; read guardrails with `GET /ai_gw/v2/guardrails/<id>`.
 
@@ -201,10 +205,10 @@ The Partners filter lists Headroom Compress Context and Singulr Scan (not examin
 
 About 15 minutes on SaaS, longer on hybrid. Creates its own API key, MCP integrations (on the public DeepWiki MCP server by default) and guardrail, named `kbp-<run id>-*`, and deletes them on exit; `workspace-default` also changes the workspace's defaults while it runs and needs `--yes`.
 
-1. Prerequisites: `airs-cli` with the tenant registered, `jq`, `curl`; a workspace; a Runtime Security profile that blocks prompt injection.
+1. Prerequisites: `airs-cli` with the tenant registered, `jq`, `curl`; a workspace; an SCM client whose role can manage AI Runtime security profiles (the scripts create their own profiles through the AIRS management API, since `airs-cli` can't create per-content-type profiles).
 2. `cp repro/env.example repro/env` and fill it in.
 3. `repro/run.sh check` (read-only preflight).
-4. `repro/run.sh all --yes` (or `map-before-use`, `remap`, `workspace-default`; `repro/run.sh list`).
+4. `repro/run.sh all --yes` (or `map-before-use`, `remap`, `workspace-default`, `output`; `repro/run.sh list`). `output` needs an MCP server that returns caller-chosen text, such as the probe server from [`aigw-byo-guardrail`](https://github.com/thresh97/aigw-byo-guardrail) (`echo`, `get_page`, `fetch`), set in `FETCH_MCP_URL` with its token file, and that server's host on the egress allowlist; it's skipped otherwise. It creates three AIRS profiles and three guardrails and takes about 5 minutes.
 5. Read `repro/results/<date>-<scenario>/summary.txt`. `PASS`: matches Findings. `CHANGED`: a mapping or default behaved differently, for example a change that didn't apply within the wait (on hybrid, check the integration re-saves). `ERROR`: the run broke; fix the environment, not the scripts.
 
 `KEEP=1 repro/run.sh <scenario>` leaves its `kbp-*` key, integrations and guardrail in place (for a demo or a look in the UI) and prints their teardown commands; workspace defaults are still restored. `repro/run.sh api GET <path>` reads gateway objects back, and `KEY_FILE=<key file> repro/run.sh probe <server slug> benign|inject` sends one probe.
@@ -229,6 +233,22 @@ Tested 2026-12-11 against the SaaS gateway (no version exposed), with the public
 - S2 and S4 differ from the SaaS results of 2026-10-30 with built-in checks ([`aigw-byo-guardrail-mcp`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-byo-guardrail-mcp), updated with these results), when mappings made after a server's first call and workspace defaults never applied. Whether SaaS changed or the AIRS check behaves differently wasn't separated.
 - UI layout, fields, defaults and form rules (reference tables above) were mapped the same day by browser-agent exploration; the U1/U2 save test confirmed the parts that reach the API.
 
+### SaaS, the Result side (tool output), 2026-12-11
+
+Tested 2026-12-11 against the SaaS gateway with `repro/run.sh output`: one MCP server whose `echo` tool returns its argument (static-header auth; the public probe server from `aigw-byo-guardrail`), guardrails mapped with `run_on: ["output"]` only, so a value sent through `echo` reaches the gateway's check only as the tool's result. The scenario creates each AIRS profile through the management API and maps one guardrail at a time. Every call passed with no guardrail mapped.
+
+| Profile (prompt injection and Basic DLP, block) | Plain text | Prompt injection in the result | SSN in the result | `get_page` (injection hidden in an HTML comment) |
+|---|---|---|---|---|
+| Classic (one setting for all content) | pass | **not caught** | **blocked** | not caught |
+| Per content type: prompt injection on prompt, tool-call and tool-response; DLP on all four | pass | **not caught** | **blocked** | not caught |
+| Per content type with the `response` section empty, `failOnError: true` | blocked | blocked | blocked | blocked |
+
+- **DLP works on MCP tool results; prompt injection doesn't**, with either kind of profile, even though the per-content-type profile enables it for `tool-response`. On the request side (tool arguments) prompt injection blocks as before (S1–S4).
+- **Likely cause (not confirmed):** the gateway sends the tool result to the AIRS scan API as `response` content, not as a `tool_event` (whose `output` AIRS checks against the profile's `tool-response` section). AIRS doesn't run prompt injection on `response` (a per-content-type profile can't enable it there; the management API refuses it), so an injection in a tool result is never scanned for. That would also explain the empty-`response` row: the scan errors whenever the profile has nothing set for `response`. The webhook guide [`aigw-mcp-airs-webhook`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-mcp-airs-webhook) sends `tool_event` and catches injections in results on a hybrid gateway.
+- Four public pages with indirect prompt injections, fetched through the server's `fetch` tool, weren't caught either. A classic profile that also had custom topic guardrails ("execute OS shell commands", "XSS and script injection") did block the echoed injection and a plain web page on the Result side: the topic check, not prompt injection (confirmed with a profile holding only those topics). Topics aren't part of the scenario.
+- `scan_scope` `all_messages` instead of `last_message` changed nothing.
+- `repro/run.sh output`: PASS, 16 of 16. The server's host had to be on the organisation's egress allowlist first (see Traps).
+
 ### Hybrid gateway 2.36.0, 2026-12-11
 
 Tested 2026-12-11 against a hybrid gateway 2.36.0 in split mode, with a mock MCP server that requires a static header and a profile blocking prompt injection, malicious code, agent security and DLP. Run by hand with `airs-cli` and `curl`, not with `repro/run.sh`. The tenant's catalog lists `panw-prisma-airs.intercept` for `llm` and `mcp_tools` with before and after request hooks; the 2.36.0 changelog doesn't mention it.
@@ -236,17 +256,17 @@ Tested 2026-12-11 against a hybrid gateway 2.36.0 in split mode, with a mock MCP
 | # | Setup | Result |
 |---|---|---|
 | G1 | Workspace guardrail mapped to one server, `failOnError: false` | Benign passes; injection blocked (`-32446`). 3 of 3 runs |
-| G2 | Same, `failOnError: true` | The benign call was blocked too. Not explained (an AIRS call error treated as a failure, or a timeout) |
+| G2 | Same, `failOnError: true` | The benign call was blocked too. Not confirmed; likely an AIRS call error, which 2.36.0 now treats as a failure when `failOnError` is set (release notes) |
 | G3 | Organisation guardrail, `admin-guardrails mcp-servers upsert` / `sync` | 404 / schema error; no traffic went through it |
 | G4 | Workspace default MCP guardrail, no mapping | Benign passes, injection blocked (2 of 2); both pass after reverting |
 | G5 | Mapping or default changed, integration not re-saved | Unguarded until the integration was re-saved and about 90 s had passed; mapping, unmapping and re-mapping each needed a re-save |
 
 ### Not tested
 
-1. Output blocking (`run_on: ["output"]`, an injection in a tool result), DLP on tool results, Specific Tools mappings, the other `scan_scope` values and Strip Scaffolding.
+1. Result-side behaviour on hybrid; what content type the gateway sends the tool result as (see Result side), Specific Tools mappings, the other `scan_scope` values and Strip Scaffolding.
 2. Soft deny on MCP calls (on hybrid 2.27.0 `soft_deny_200` changed nothing; see [`aigw-byo-guardrail-mcp`](https://github.com/thresh97/aigw-byo-guardrail/tree/main/aigw-byo-guardrail-mcp)) and Run Asynchronously.
 3. Built-in checks on SaaS after a server's first use, to tell a SaaS change from AIRS-check behaviour.
-4. Why `failOnError: true` blocks benign calls (G2).
+4. Why `failOnError: true` blocks benign calls (G2): the gateway log of the check's error, to confirm the 2.36.0 `failOnError` change explains it.
 5. `repro/run.sh` against a hybrid gateway, and a timed remap without a re-save followed by one.
 6. Whether and where the scans appear in AIRS logs (app name), and the Partner checks.
 
