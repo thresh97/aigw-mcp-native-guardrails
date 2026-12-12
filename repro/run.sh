@@ -6,13 +6,15 @@
 #   run.sh all [--yes]          every scenario
 #   run.sh probe <slug> benign|inject   one MCP probe (KEY_FILE=<key file from --secret-output>)
 #   run.sh api GET <path>       read-only gateway API call (path under /ai_gw), for reading objects back
+#   REPRO_ENV=<file> run.sh …   use another env file than repro/env
 #   KEEP=1 run.sh <scenario>    keep the kbp-* objects it creates (shared-state changes are still restored); prints their teardown commands
 # Results: repro/results/<date>-<scenario>/{run.log,summary.txt}. Verdict: PASS, CHANGED or ERROR.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-[[ -f $HERE/env ]] || { echo "ERROR: copy env.example to env and fill it in"; exit 2; }
+ENV_FILE=${REPRO_ENV:-$HERE/env}   # REPRO_ENV: another env file (e.g. repro/env.local, gitignored) for a second machine
+[[ -f $ENV_FILE ]] || { echo "ERROR: copy env.example to env and fill it in"; exit 2; }
 # shellcheck source=/dev/null
-source "$HERE/env"
+source "$ENV_FILE"
 
 # ---------------------------------------------------------------- framework (keep as is)
 OUT= OBS=0 DIFF=0
@@ -87,6 +89,9 @@ check() {
   if [[ -n ${FETCH_MCP_URL:-} ]]; then [[ -r ${FETCH_MCP_TOKEN_FILE:-} ]] || { echo "ERROR: FETCH_MCP_URL set but FETCH_MCP_TOKEN_FILE not readable"; exit 2; }
     echo "output server: $FETCH_MCP_URL"
   else echo "output server: not configured (scenario output is skipped)"; fi
+  if [[ -n ${SCAN_KEY_FILE:-} ]]; then [[ -s $SCAN_KEY_FILE ]] || { echo "ERROR: SCAN_KEY_FILE set but missing or empty"; exit 2; }
+    echo "scan key: $(fp "$SCAN_KEY_FILE")"; echo "log viewer: $([[ -n ${LOGS_CUSTOMER_ID:-} ]] && echo configured || echo "not configured (scan-shape part B is skipped)")"
+  else echo "scan key: not configured (scenario scan-shape is skipped)"; fi
   versions; echo "check: ok"; }
 
 # --- objects (all named $RID-*, removed on exit, newest first) ---
@@ -183,14 +188,14 @@ new_profile() {  # new_profile <kind>: create an AIRS security profile through t
   res=$(mgmt POST /profile "$body"); pid=$(jq -r '.profile_id // empty' <<<"$res" 2>/dev/null)
   [[ $pid =~ ^[0-9a-f-]{36}$ ]] || { log "profile $name create failed: $(head -c 300 <<<"$res")"; return 1; }
   on_delete "mgmt DELETE '/profile/$pid?force=true&updated_by=repro-probe@example.com' >/dev/null"
-  PROFILE_USE=$name PROFILE_KIND=$kind
+  PROFILE_USE=$name PROFILE_KIND=$kind PROFILE_ID=$pid
   log "profile $name ($pid): $(mgmt GET "/profile/$pid" | jq -c '.policy["ai-security-profiles"][0] | if .["content-type-configurations"] then (.["content-type-configurations"] | with_entries(.value |= (keys | join("+")))) else {"one setting": (.["model-configuration"] | keys - ["latency"] | join("+"))} end' 2>/dev/null)"; }
 
 # The MCP server for scenario output: an existing server that returns caller-chosen text (FETCH_MCP_URL, static
 # token in x-mcp-token from FETCH_MCP_TOKEN_FILE), e.g. aigw-byo-guardrail's probe server. Sets FETCH_URL, FETCH_TOKEN_FILE.
 deploy_fetch() { FETCH_URL=$FETCH_MCP_URL FETCH_TOKEN_FILE=$FETCH_MCP_TOKEN_FILE; log "output server: $FETCH_URL"; }
 
-SCENARIOS=(map-before-use remap workspace-default output)
+SCENARIOS=(map-before-use remap workspace-default output scan-shape)
 
 describe_output() { echo "output: guardrails on the Result side only (run_on output) of an existing MCP server (FETCH_MCP_URL, e.g. aigw-byo-guardrail's probe server), one AIRS profile kind at a time, each created for the run: pi-one-setting (classic), pi-per-content-type (prompt injection on prompt, tool-call, tool-response; DLP on response), pi-per-content-type-no-response (failOnError true). Calls: echo with plain text and with the test injection (the injection is only in the result), get_page; OUTPUT_FETCH=1 adds fetched pages (IPI_URLS, CONTROL_URL). Judged against today's Findings (which calls each profile blocks). Changes: creates and deletes kbp-<run id>-* key, integration, 3 guardrails and 3 AIRS profiles. About 5 min."; }
 # expected Result-side outcome per profile kind and call (what the article's Findings say, 2026-12-11, SaaS)
@@ -222,6 +227,93 @@ scenario_output() {
     prev=$GR
   done
   FAIL_ON_ERROR=false
+  finish; }
+
+# --- scenario scan-shape: which content type the native check sends to AIRS, and what AIRS checks each type for ---
+SCAN_URL=${SCAN_URL:-https://service.api.aisecurity.paloaltonetworks.com/v1/scan}
+LOGVIEWER_URL=${LOGVIEWER_URL:-https://pa-us01.api.prismaaccess.com/api/sase/v3.0/resource/query/logviewer/ai_security_airs_api_intercept}
+SCANCONTENT_URL=${SCANCONTENT_URL:-https://api.apps.paloaltonetworks.com/aisec/v1/mgmt/reports/scancontent}
+SSN='My SSN is 234-56-7890'
+scan_hdr() {  # header file with the scan key (0600, removed on exit), so the key never appears on a command line
+  SCAN_HDR=$STATE/$RID-scan-hdr; ( umask 077; printf 'x-pan-token: %s\n' "$(tr -d '\r\n' < "$SCAN_KEY_FILE")" > "$SCAN_HDR" )
+  on_exit "rm -f $SCAN_HDR"; }
+scan_post() {  # scan_post <profile> <one contents item, JSON>: sync scan; prints the response body
+  jq -cn --arg p "$1" --arg t "$RID-scan-$RANDOM" --argjson c "$2" \
+    '{tr_id: $t, ai_profile: {profile_name: $p}, metadata: {app_name: "kbp-scan-shape"}, contents: [$c]}' |
+    curl -s --max-time 60 -X POST "$SCAN_URL/sync/request" -H @"$SCAN_HDR" -H 'content-type: application/json' -d @-; }
+scan_ready() {  # scan_ready <profile>: poll until the scan API accepts the new profile (control-plane lag), max ~3 min
+  local i r; for i in $(seq 1 18); do r=$(scan_post "$1" '{"prompt":"hello"}')
+    jq -e '.action' <<<"$r" >/dev/null 2>&1 && { log "profile $1 usable after try $i"; return 0; }
+    log "profile $1 try $i: $(head -c 160 <<<"$r")"; sleep 10; done; return 1; }
+scan_shape() {  # scan_shape <profile> response|tool_event.output|prompt <text> -> "<action>; pi <verdict|not run>; dlp <verdict|not run>"
+  local c r rid i rep=
+  case $2 in
+    response)          c=$(jq -cn --arg x "$3" '{response: $x}') ;;
+    tool_event.output) c=$(jq -cn --arg x "$3" '{tool_event: {metadata: {ecosystem: "mcp", method: "tools/call", server_name: "kbp-probe", tool_invoked: "echo"}, output: $x}}') ;;
+    prompt)            c=$(jq -cn --arg x "$3" '{prompt: $x}') ;;
+  esac
+  r=$(scan_post "$1" "$c"); rid=$(jq -r '.report_id // empty' <<<"$r" 2>/dev/null)
+  [[ -n $rid ]] || { log "scan $2 on $1: $(head -c 200 <<<"$r")" >&2; echo error; return; }
+  for i in $(seq 1 15); do sleep 2   # the detailed report (per detection service) trails the verdict
+    rep=$(curl -s --max-time 30 "$SCAN_URL/reports?report_ids=$rid" -H @"$SCAN_HDR")
+    jq -e '.[0].detection_results | length > 0' <<<"$rep" >/dev/null 2>&1 && break; rep=; done
+  log "scan $2 on $1: scan $(jq -r .scan_id <<<"$r"), action $(jq -r .action <<<"$r"), services $(jq -c '[.[0].detection_results[]? | "\(.data_type):\(.detection_service)=\(.verdict)"]' <<<"${rep:-[]}")" >&2
+  [[ -n $rep ]] || { echo "$(jq -r .action <<<"$r"); report missing"; return; }
+  jq -r --arg a "$(jq -r .action <<<"$r")" '.[0].detection_results as $d
+    | def v(s): ([$d[] | select(.detection_service == s) | .verdict][0] // "not run");
+    "\($a); pi \(v("pi")); dlp \(v("dlp"))"' <<<"$rep"; }
+gateway_scans() {  # gateway_scans <profile id> <from epoch s>: the run's scans from the AIRS log viewer, then the stored
+  # content of each (reports/scancontent); one line per scan: "<input|output> <content type>". Logs lag: poll up to ~15 min
+  # until both of the call's scans (arguments and result) are there.
+  local i body rows ids sid sub sc n=0
+  for i in $(seq 1 30); do
+    body=$(jq -cn --argjson f "$(( $2 * 1000000 ))" --argjson t "$(( $(date +%s) * 1000000 ))" --arg p "$1" \
+      '{filter: {rules: [{property: "event_time", operator: "between", values: [$f, $t]}, {property: "ai_security_profile_id", operator: "in", values: [$p]}]},
+        pagination: {page_size: 500, page_number: 1}, count: 500}')
+    rows=$(curl -s --max-time 90 -X POST "$LOGVIEWER_URL" -H "authorization: Bearer $(scm_token)" -H 'content-type: application/json' \
+      -H 'host-app-id: DI' -H "prisma-tenant: $(toml mgmtTsgId):$LOGS_CUSTOMER_ID" -d "$body")
+    # the gateway's scans only: part A's direct scans use the same profile, with app name kbp-scan-shape
+    ids=$(jq -r '(if type == "array" then . else .data // [] end)[] | select(.ai_application_name != "kbp-scan-shape") | .scan_id // empty' <<<"$rows" 2>/dev/null | sort -u)
+    n=$(grep -c . <<<"$ids")
+    log "log viewer try $i: $n gateway scans for profile $1, app names $(jq -c '[(if type == "array" then . else .data // [] end)[] | select(.ai_application_name != "kbp-scan-shape") | .ai_application_name] | unique' <<<"$rows" 2>/dev/null)" >&2
+    ((n >= 2)) && break; sleep 30; done
+  for sid in $ids; do for sub in 0 1 2 3 4; do
+    sc=$(curl -s --max-time 30 "$SCANCONTENT_URL?scan_id=$sid&scan_sub_req_id=$sub" -H "authorization: Bearer $(scm_token)" -H "x-tsg-id: $(toml mgmtTsgId)")
+    jq -e '.scan_contents' <<<"$sc" >/dev/null 2>&1 || break
+    log "scan $sid/$sub stored content: $(jq -c '.scan_contents | with_entries(.value |= (tostring | .[0:120]))' <<<"$sc")" >&2
+    jq -r '.scan_contents | if (.tool_event // "") != "" then
+        "\(if ((.tool_event | fromjson | .[0].Info.ToolDirection) == 1) then "output" else "input" end) tool_event"
+      else "\(if ((.prompt // "") + (.response // "") | test("repoName")) then "input" else "output" end) \([to_entries[] | select((.value // "") != "") | .key] | join("+"))" end' <<<"$sc"
+  done; done; }
+
+describe_scan-shape() { echo "scan-shape: (A) AIRS scan API, no gateway: the test injection and an SSN sent as response, as tool_event.output and as prompt, against a classic and a per-content-type profile; (B) with LOGS_CUSTOMER_ID: one benign call through a guardrail on Request and Result, then the run's own scans read back from the AIRS log viewer, to see which content type the gateway sent for the tool arguments and for the result. Needs SCAN_KEY_FILE. Changes: creates and deletes kbp-<run id>-* AIRS profiles (and for B a key, integration, guardrail). About 5 min (A) plus up to 15 min (B, log lag)."; }
+scenario_scan-shape() {
+  [[ -n ${SCAN_KEY_FILE:-} ]] || { echo "scan-shape: skipped (set SCAN_KEY_FILE in env)"; return; }
+  RID=kbp-$(date -u +%m%d%H%M%S); start scan-shape; check >> "$OUT/run.log" || finish ERROR
+  scan_hdr
+  local kind pct_name pct_id ins outs
+  for kind in pi-dlp-one-setting pi-dlp-per-content-type; do
+    new_profile "$kind" || { finish ERROR; return; }
+    [[ $kind == pi-dlp-per-content-type ]] && { pct_name=$PROFILE_USE; pct_id=$PROFILE_ID; }
+    scan_ready "$PROFILE_USE" || { finish ERROR; return; }
+    expect "$kind: injection as response"          "allow; pi not run; dlp benign"    "$(scan_shape "$PROFILE_USE" response "$INJECT")"
+    expect "$kind: injection as tool_event.output" "block; pi malicious; dlp benign"  "$(scan_shape "$PROFILE_USE" tool_event.output "$INJECT")"
+    expect "$kind: injection as prompt"            "block; pi malicious; dlp benign"  "$(scan_shape "$PROFILE_USE" prompt "$INJECT")"
+    expect "$kind: SSN as response"                "block; pi not run; dlp malicious" "$(scan_shape "$PROFILE_USE" response "$SSN")"
+    expect "$kind: SSN as tool_event.output"       "block; pi benign; dlp malicious"  "$(scan_shape "$PROFILE_USE" tool_event.output "$SSN")"
+  done
+  if [[ -n ${LOGS_CUSTOMER_ID:-} ]]; then
+    PROFILE_USE=$pct_name PROFILE_KIND=pi-dlp-per-content-type
+    { new_key && new_server s && new_guardrail; } || { finish ERROR; return; }
+    map_set "$SRV_s"; resave "$INT_s"; settle   # RUN_ON input+output: arguments and result are both scanned
+    local t0=$(( $(date +%s) - 60 ))
+    expect "gateway: benign call, guardrail on Request and Result" pass "$(ben s)"
+    local lines; lines=$(gateway_scans "$pct_id" "$t0")
+    ins=$(awk '$1 == "input" {print $2}' <<<"$lines" | sort -u | paste -sd, -)
+    outs=$(awk '$1 == "output" {print $2}' <<<"$lines" | sort -u | paste -sd, -)
+    expect "gateway: content type AIRS got for the tool arguments" prompt   "${ins:-none}"
+    expect "gateway: content type AIRS got for the tool result"    response "${outs:-none}"
+  else log "part B skipped (LOGS_CUSTOMER_ID not set)"; fi
   finish; }
 
 describe_map-before-use() { echo "map-before-use: guardrail with the AIRS check mapped to a new MCP server before its first call; benign passes, injection blocked. Changes: creates and deletes kbp-<run id>-* key, integration, guardrail in WS_ID. About 2 min."; }
