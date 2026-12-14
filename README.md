@@ -144,7 +144,7 @@ On SaaS (2026-12-11) every change applied within 45 s, for new servers and for s
 |---|---|---|
 | profile card (+Add) | `profile_name`, `profile_id` | the card's profile |
 | Overwrite credentials → API key | API key (not shown in reads) | off: the deployment profile's credentials |
-| Overwrite credentials → AI Model, Application User, Application Name | `ai_model`, `app_user`, `app_name` | `unknown-model`, `portkey-gateway`, empty (the UI prefixes `Portkey-`) |
+| Overwrite credentials → AI Model, Application User, Application Name | `ai_model`, `app_user`, `app_name` | `unknown-model`, `portkey-gateway`, empty (the UI prefixes `Portkey-`). Request values win; see below the table |
 | Region (PANW Prisma AIRS Guardrail card) | `region` | empty |
 | Scan Scope | `scan_scope` | `last_message` (also `last_user_message`, `user_messages`, `all_messages`) |
 | Strip Scaffolding | `strip_scaffolding` | `false` |
@@ -153,6 +153,11 @@ On SaaS (2026-12-11) every change applied within 45 s, for new servers and for s
 | Number of Retries | `retries` | `2` |
 | Fail if the webhook returns a non-200 status or times out | `failOnError` | `false` |
 | (not in the UI) | `base_url` | the US AIRS endpoint, filled in by the gateway |
+
+What AIRS logs as the app user and app name isn't always the guardrail's value:
+
+- **`app_user`** (AIRS `ai_app_user_name`): the request body's `user`, else `_user` in the `x-portkey-metadata` header, else the guardrail's `app_user`, else `portkey-gateway`. Observed on LLM requests (hybrid 2.35.0, 2026-12-14): body `user` won over `_user`, and `_user` over the default.
+- **`app_name`**: `Portkey-<provider>` whenever the request has a provider; the guardrail's `app_name` is used (as `Portkey-<app_name>`) only when there is none. From reading the gateway's plugin code (2.29.0 to 2.35.0). It fits what AIRS logged: `Portkey-vertex-ai` and `Portkey-google` for LLM requests, `Portkey-mcp` for MCP tool calls (below). Not tested with `app_name` set on the guardrail.
 
 ### Actions and Run On
 
@@ -287,6 +292,14 @@ Tested 2026-12-11 against a hybrid gateway 2.36.0 in split mode, with a mock MCP
 | G4 | Workspace default MCP guardrail, no mapping | Benign passes, injection blocked (2 of 2); both pass after reverting |
 | G5 | Mapping or default changed, integration not re-saved | Unguarded until the integration was re-saved and about 90 s had passed; mapping, unmapping and re-mapping each needed a re-save |
 
+### Hybrid gateway 2.35.0, app user and app name, 2026-12-14
+
+Tested 2026-12-14 against a hybrid gateway 2.35.0 with the AIRS check as an input guardrail on LLM requests (`/v1/messages` and `/v1/chat/completions`, an Anthropic model on Vertex AI), guardrail `app_user` and `app_name` unset, scans read back from the AIRS log viewer. Run by hand, not with `repro/run.sh`:
+- No user in the request: app user `portkey-gateway`.
+- `x-portkey-metadata: {"_user": "<name>"}`: app user `<name>` (the gateway log's `_user` too).
+- Body `user` plus `_user`: app user = body `user`.
+- App name `Portkey-vertex-ai` or `Portkey-google`, never empty.
+
 ### Not tested
 
 1. Result-side behaviour on hybrid, and what content type a hybrid gateway sends (`scan-shape` on hybrid); Specific Tools mappings, the other `scan_scope` values and Strip Scaffolding.
@@ -295,6 +308,7 @@ Tested 2026-12-11 against a hybrid gateway 2.36.0 in split mode, with a mock MCP
 4. Why `failOnError: true` blocks benign calls (G2): the gateway log of the check's error, to confirm the 2.36.0 `failOnError` change explains it.
 5. `repro/run.sh` against a hybrid gateway, and a timed remap without a re-save followed by one.
 6. The Partner checks.
+7. The guardrail's `app_name` and `app_user` set to a value, against the request-side values above.
 
 ## License
 
