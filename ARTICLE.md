@@ -12,7 +12,7 @@ versions:                 # component: version, as confirmed by that evidence
   airs-cli: 9.1.0
   aigw-image-llm: 2.35.0 (hybrid; app user and app name on LLM requests, 2026-12-14)
 source:
-related: [aigw-byo-guardrail-mcp, aigw-mcp-airs-webhook, aigw-byo-guardrail]               # other article IDs
+related: []               # other article IDs
 supersedes: []
 superseded_by:
 tags: [guardrail, tool-event, content-type, mcp, tool-call, native, prisma-airs, runtime-security-profile, workspace, remap, cache, hybrid, saas, scm-ui]

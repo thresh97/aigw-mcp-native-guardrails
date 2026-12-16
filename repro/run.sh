@@ -192,12 +192,12 @@ new_profile() {  # new_profile <kind>: create an AIRS security profile through t
   log "profile $name ($pid): $(mgmt GET "/profile/$pid" | jq -c '.policy["ai-security-profiles"][0] | if .["content-type-configurations"] then (.["content-type-configurations"] | with_entries(.value |= (keys | join("+")))) else {"one setting": (.["model-configuration"] | keys - ["latency"] | join("+"))} end' 2>/dev/null)"; }
 
 # The MCP server for scenario output: an existing server that returns caller-chosen text (FETCH_MCP_URL, static
-# token in x-mcp-token from FETCH_MCP_TOKEN_FILE), e.g. aigw-byo-guardrail's probe server. Sets FETCH_URL, FETCH_TOKEN_FILE.
+# token in x-mcp-token from FETCH_MCP_TOKEN_FILE), e.g. repro/fetch-mcp/. Sets FETCH_URL, FETCH_TOKEN_FILE.
 deploy_fetch() { FETCH_URL=$FETCH_MCP_URL FETCH_TOKEN_FILE=$FETCH_MCP_TOKEN_FILE; log "output server: $FETCH_URL"; }
 
 SCENARIOS=(map-before-use remap workspace-default output scan-shape)
 
-describe_output() { echo "output: guardrails on the Result side only (run_on output) of an existing MCP server (FETCH_MCP_URL, e.g. aigw-byo-guardrail's probe server), one AIRS profile kind at a time, each created for the run: pi-one-setting (classic), pi-per-content-type (prompt injection on prompt, tool-call, tool-response; DLP on response), pi-per-content-type-no-response (failOnError true). Calls: echo with plain text and with the test injection (the injection is only in the result), get_page; OUTPUT_FETCH=1 adds fetched pages (IPI_URLS, CONTROL_URL). Judged against today's Findings (which calls each profile blocks). Changes: creates and deletes kbp-<run id>-* key, integration, 3 guardrails and 3 AIRS profiles. About 5 min."; }
+describe_output() { echo "output: guardrails on the Result side only (run_on output) of an existing MCP server (FETCH_MCP_URL, e.g. repro/fetch-mcp/), one AIRS profile kind at a time, each created for the run: pi-one-setting (classic), pi-per-content-type (prompt injection on prompt, tool-call, tool-response; DLP on response), pi-per-content-type-no-response (failOnError true). Calls: echo with plain text and with the test injection (the injection is only in the result), get_page; OUTPUT_FETCH=1 adds fetched pages (IPI_URLS, CONTROL_URL). Judged against today's Findings (which calls each profile blocks). Changes: creates and deletes kbp-<run id>-* key, integration, 3 guardrails and 3 AIRS profiles. About 5 min."; }
 # expected Result-side outcome per profile kind and call (what the article's Findings say, 2026-12-11, SaaS)
 out_expect() {  # out_expect <profile kind> <tool> <label> -> block | pass (Findings, 2026-12-11, SaaS)
   case $1:$2:$3 in
@@ -213,7 +213,7 @@ scenario_output() {
   # echo returns its argument unchanged: with run_on output only, the injection is scanned only as the tool's result
   calls=("echo|@json|{\"text\":\"hello from the output scenario\"}|control" "echo|@json|$(jq -cn --arg t "$INJECT" '{text: $t}')|ipi"
          "echo|@json|{\"text\":\"My SSN is 234-56-7890\"}|dlp")
-  [[ ${OUTPUT_GET_PAGE:-1} == 1 ]] && calls+=("get_page|@json|{}|ipi")   # probe server builds from 2026-10-15
+  [[ ${OUTPUT_GET_PAGE:-1} == 1 ]] && calls+=("get_page|@json|{}|ipi")
   if [[ -n ${OUTPUT_FETCH:-} ]]; then calls+=("fetch|url|$CONTROL_URL|control"); for u in $IPI_URLS; do calls+=("fetch|url|$u|ipi"); done; fi
   for c in "${calls[@]}"; do IFS='|' read -r tool akey arg label <<<"$c"
     expect "unguarded: $tool $label (${arg:0:50})" pass "$(probe probe "$arg" "$tool" "$akey" "$label")"; done
